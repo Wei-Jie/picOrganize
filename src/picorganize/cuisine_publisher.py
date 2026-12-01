@@ -10,6 +10,7 @@ import requests
 
 from .captions import load_captions
 from .config import AppConfig
+from .imaging import open_image
 from .manifest import Trip
 
 
@@ -38,14 +39,64 @@ def _load_cuisine_env(root: Path | None = None) -> tuple[str, str]:
     )
 
 
-def upload_image_to_cuisine(api_base: str, api_key: str, image_path: Path) -> str:
-    """上傳單張圖片至小灶私廚後端 (/api/v1/upload)，回傳公開 CDN URL。"""
+def optimize_image_to_webp_cache(
+    image_path: Path,
+    cache_dir: Path | None = None,
+    max_side: int = 1200,
+    quality: int = 82,
+) -> tuple[Path, dict[str, Any]]:
+    """將原圖轉為最長邊 1200px 的最佳化 WebP 縮圖並寫入快取（若未異動則直接命中快取）。"""
+    orig_bytes = image_path.stat().st_size
+    target_dir = cache_dir or (image_path.parent / ".webp_cache")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cached_path = target_dir / f"{image_path.stem}_{max_side}px.webp"
+
+    if cached_path.exists() and cached_path.stat().st_mtime >= image_path.stat().st_mtime:
+        return cached_path, {
+            "orig_bytes": orig_bytes,
+            "webp_bytes": cached_path.stat().st_size,
+            "cache_hit": True,
+        }
+
+    im = open_image(image_path, max_side=max_side)
+    im.save(cached_path, format="WEBP", quality=quality, method=6)
+    return cached_path, {
+        "orig_bytes": orig_bytes,
+        "webp_bytes": cached_path.stat().st_size,
+        "cache_hit": False,
+    }
+
+
+def upload_image_to_cuisine(
+    api_base: str,
+    api_key: str,
+    image_path: Path,
+    cache_dir: Path | None = None,
+    optimize_webp: bool = True,
+    stats_out: dict[str, Any] | None = None,
+) -> str:
+    """上傳單張圖片至小灶私廚後端 (/api/v1/upload)，預設自動轉為 1200px WebP 快取後上傳。"""
+    upload_path = image_path
+    mime_type = "image/webp" if image_path.suffix.lower() == ".webp" else "image/jpeg"
+
+    if optimize_webp:
+        try:
+            upload_path, st = optimize_image_to_webp_cache(image_path, cache_dir=cache_dir)
+            mime_type = "image/webp"
+            if stats_out is not None:
+                stats_out["orig_total_bytes"] = stats_out.get("orig_total_bytes", 0) + st["orig_bytes"]
+                stats_out["webp_total_bytes"] = stats_out.get("webp_total_bytes", 0) + st["webp_bytes"]
+                if st["cache_hit"]:
+                    stats_out["cache_hits"] = stats_out.get("cache_hits", 0) + 1
+        except Exception:
+            upload_path = image_path
+
     url = f"{api_base}/api/v1/upload"
-    with image_path.open("rb") as fh:
+    with upload_path.open("rb") as fh:
         resp = requests.post(
             url,
             headers={"X-API-KEY": api_key},
-            files={"file": (image_path.name, fh, "image/jpeg")},
+            files={"file": (upload_path.name, fh, mime_type)},
             timeout=60,
         )
     resp.raise_for_status()
@@ -119,10 +170,12 @@ def publish_trip_to_cuisine(
 
     cover_url = ""
     extra_urls: list[str] = []
+    webp_stats: dict[str, Any] = {"orig_total_bytes": 0, "webp_total_bytes": 0, "cache_hits": 0}
+    cache_dir = trip.ready / ".webp_cache"
     if photos:
-        cover_url = upload_image_to_cuisine(api_base, api_key, photos[0])
+        cover_url = upload_image_to_cuisine(api_base, api_key, photos[0], cache_dir=cache_dir, stats_out=webp_stats)
         for extra_photo in photos[1 : 1 + max_extra_images]:
-            extra_urls.append(upload_image_to_cuisine(api_base, api_key, extra_photo))
+            extra_urls.append(upload_image_to_cuisine(api_base, api_key, extra_photo, cache_dir=cache_dir, stats_out=webp_stats))
 
     if extra_urls:
         gallery_md = "\n\n".join(f"![{trip.name}]({u})" for u in extra_urls)
@@ -145,10 +198,17 @@ def publish_trip_to_cuisine(
     )
     resp.raise_for_status()
     created = resp.json()
+    orig_b = webp_stats["orig_total_bytes"]
+    webp_b = webp_stats["webp_total_bytes"]
+    saved_pct = round(((orig_b - webp_b) / orig_b) * 100, 1) if orig_b > 0 else 0.0
     return {
         "post_id": created.get("id"),
         "title": created.get("title"),
         "status": created.get("status"),
         "cover_url": cover_url,
         "uploaded_photos": (1 if cover_url else 0) + len(extra_urls),
+        "orig_total_bytes": orig_b,
+        "webp_total_bytes": webp_b,
+        "saved_percent": saved_pct,
+        "cache_hits": webp_stats["cache_hits"],
     }
