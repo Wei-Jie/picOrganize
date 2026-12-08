@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -21,22 +21,12 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
+      - name: 檢出專案原始碼
+        uses: actions/checkout@v4
+
       - name: 產生純淨停用頁面（移除所有金鑰金庫與網頁應用程式）
         run: |
-          mkdir -p _disabled_site
-          cat << 'EOF' > _disabled_site/index.html
-          <!doctype html>
-          <html lang="zh-Hant">
-          <head>
-            <meta charset="utf-8" />
-            <meta name="viewport" content="width=device-width, initial-scale=1" />
-            <title>此頁面已停用</title>
-          </head>
-          <body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111827;color:#e5e7eb;">
-            <p>此線上頁面已停用，請改用本機版本。</p>
-          </body>
-          </html>
-          EOF
+          python3 -c 'from pathlib import Path; d=Path("_disabled_site"); d.mkdir(exist_ok=True); (d/"index.html").write_text("<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"/><title>此頁面已停用</title></head><body style=\"font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111827;color:#e5e7eb;\"><p>此線上頁面已停用，請改用本機版本。</p></body></html>", encoding="utf-8")'
 
       - name: 設定 GitHub Pages
         uses: actions/configure-pages@v5
