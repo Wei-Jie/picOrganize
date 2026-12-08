@@ -1,4 +1,4 @@
-name: 部署 GitHub Pages 線上網頁版
+name: 停用並清除 GitHub Pages 線上網頁版
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   pages: write
   id-token: write
 
@@ -21,48 +21,31 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: 檢出專案原始碼
-        uses: actions/checkout@v4
-
-      - name: 將 GitHub Secrets 以 APP_PIN 加密注入網頁（避免明文外洩）
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          APP_PIN: ${{ secrets.APP_PIN }}
+      - name: 產生純淨停用頁面（移除所有金鑰金庫與網頁應用程式）
         run: |
-          python3 - << 'EOF'
-          import base64, hashlib, json, os
-          from pathlib import Path
-
-          pin = (os.environ.get("APP_PIN") or "").strip()
-          payload = {
-              "geminiKey": (os.environ.get("GEMINI_API_KEY") or "").strip(),
-              "tgToken": (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip(),
-              "tgChatId": (os.environ.get("TELEGRAM_CHAT_ID") or "").strip(),
-          }
-          if pin and any(payload.values()):
-              raw = json.dumps(payload).encode("utf-8")
-              key = hashlib.sha256(pin.encode("utf-8")).digest()
-              enc = bytes(b ^ key[i % len(key)] for i, b in enumerate(raw))
-              b64 = base64.b64encode(enc).decode("ascii")
-              html_path = Path("mobile_app/index.html")
-              txt = html_path.read_text(encoding="utf-8")
-              txt = txt.replace('const ENCRYPTED_VAULT = "";', f'const ENCRYPTED_VAULT = "{b64}";')
-              html_path.write_text(txt, encoding="utf-8")
-              print("Injected encrypted vault successfully.")
-          else:
-              print("No APP_PIN or secrets configured; skipping vault injection.")
+          mkdir -p _disabled_site
+          cat << 'EOF' > _disabled_site/index.html
+          <!doctype html>
+          <html lang="zh-Hant">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>此頁面已停用</title>
+          </head>
+          <body style="font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#111827;color:#e5e7eb;">
+            <p>此線上頁面已停用，請改用本機版本。</p>
+          </body>
+          </html>
           EOF
 
       - name: 設定 GitHub Pages
         uses: actions/configure-pages@v5
 
-      - name: 打包 mobile_app 靜態網頁目錄
+      - name: 上傳純淨停用頁面覆蓋舊部署
         uses: actions/upload-pages-artifact@v3
         with:
-          path: "./mobile_app"
+          path: "./_disabled_site"
 
-      - name: 發布至 GitHub Pages
+      - name: 覆蓋發布至 GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
